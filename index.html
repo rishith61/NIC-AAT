@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NIC Lab · Nature-inspired computing</title>
+<meta name="description" content="Interactive visualiser for the Firefly Algorithm and Particle Swarm Optimization, including SVM hyperparameter tuning with both.">
+<meta name="theme-color" content="#06090f">
+<script>
+  // Pick the theme before first paint: the saved choice, else the system setting.
+  try {
+    var t = localStorage.getItem('nic-theme');
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+  } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Geist for the interface; Inter is still loaded because the canvas charts and Plotly plots draw with it. -->
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="/src/main.jsx"></script>
+</body>
+</html>
