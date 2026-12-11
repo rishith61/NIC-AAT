@@ -1,4 +1,4 @@
-# NIC Lab — React version
+# NIC Lab 
 
 Same visualiser as `../index.html`, rebuilt with React + Vite and a new interface design.
 
