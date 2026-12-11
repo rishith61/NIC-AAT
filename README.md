@@ -8,6 +8,55 @@ npm run dev      # http://localhost:5173
 npm run build    # static site in dist/
 ```
 
+On Windows you can also double-click `run.bat`: it installs dependencies if needed and opens the app.
+
+## Screenshots
+
+### Firefly Algorithm
+
+Dimmer fireflies fly toward brighter ones on a 3D view of the test function, with live stats,
+a convergence chart and adjustable parameters.
+
+![Firefly Algorithm](docs/screenshots/firefly.png)
+
+### Particle Swarm Optimization
+
+Particles keep part of their momentum and are pulled toward their own best point and the swarm's best point.
+
+![Particle Swarm Optimization](docs/screenshots/pso.png)
+
+### Firefly vs PSO Benchmark
+
+Both algorithms run many times on the same function with the same evaluation budget. A Wilcoxon
+rank-sum test then says whether the difference is significant.
+
+![Firefly vs PSO benchmark](docs/screenshots/benchmark.png)
+
+### SVM Hyperparameter Tuning with Firefly
+
+Fireflies search C and γ of an RBF support vector machine on a precomputed 5-fold cross-validation
+surface and are compared against a 3,600-point grid search.
+
+![SVM tuning with Firefly](docs/screenshots/svm-firefly.png)
+
+### SVM Hyperparameter Tuning with PSO
+
+The same SVM tuning task, solved by particle swarm optimization.
+
+![SVM tuning with PSO](docs/screenshots/svm-pso.png)
+
+### SVM Tuning: Firefly vs PSO
+
+Paired runs from shared starting points, with Wilcoxon signed-rank tests for both accuracy and speed.
+
+![SVM tuning benchmark](docs/screenshots/svm-benchmark.png)
+
+### Dark Mode
+
+Every view has a light and a dark theme. Switch between them from the button at the bottom of the side rail.
+
+![Dark mode](docs/screenshots/dark-mode.png)
+
 ## Structure
 
 - `src/App.jsx` — shell: side rail, algorithm switching, page headers.
