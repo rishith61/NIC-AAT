@@ -4,6 +4,7 @@ import SwarmPanel from './components/SwarmPanel.jsx';
 import ComparePanel from './components/ComparePanel.jsx';
 import SvmPanel from './components/SvmPanel.jsx';
 import SvmComparePanel from './components/SvmComparePanel.jsx';
+import SvmDuoPanel from './components/SvmDuoPanel.jsx';
 
 const TABS = [
   { key: 'ff', name: 'Firefly', sub: f => `On ${f.ff}`,
@@ -24,6 +25,15 @@ const TABS = [
   { key: 'svmcmp', name: 'SVM: Firefly vs PSO', sub: () => 'Tuning benchmark',
     title: 'SVM tuning: Firefly vs PSO',
     lead: 'Both algorithms tune the SVM many times from the same starting points with the same evaluation budget. The verdict says which finds better hyperparameters and which gets there faster.' },
+  { key: 'svms', name: 'SVM · Social Spider', sub: () => 'Tuning C and γ',
+    title: 'SVM hyperparameter tuning with Social Spider Optimization',
+    lead: 'A colony of spiders searches C and γ of the same RBF support vector machine. Females follow the web vibrations of fitter spiders, males seek females, and mating produces new candidates, against the same grid search.' },
+  { key: 'svmsso', name: 'SVM: Firefly vs Social Spider', sub: () => 'Tuning benchmark',
+    title: 'SVM tuning: Firefly vs Social Spider',
+    lead: 'A separate benchmark: Firefly and Social Spider Optimization tune the SVM many times from the same starting points with the same evaluation budget, including the offspring Social Spider evaluates.' },
+  { key: 'svm3d', name: 'SVM 3-D: Firefly + Spider', sub: () => 'Both swarms, one surface',
+    title: 'SVM 3-D: Firefly and Social Spider together',
+    lead: 'Watch both algorithms tune the SVM at the same time on one 3-D cross-validation surface. They start from the same points and are kept level on the number of CV evaluations used, up to a shared budget.' },
 ];
 
 const PANELS = {
@@ -32,7 +42,10 @@ const PANELS = {
   cmp: <ComparePanel />,
   svm: <SvmPanel k="svm" />,
   svmp: <SvmPanel k="svmp" />,
-  svmcmp: <SvmComparePanel />,
+  svmcmp: <SvmComparePanel k="svmcmp" />,
+  svms: <SvmPanel k="svms" />,
+  svmsso: <SvmComparePanel k="svmsso" />,
+  svm3d: <SvmDuoPanel />,
 };
 
 function Mark() {

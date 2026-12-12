@@ -61,6 +61,8 @@ const SCALES = {
              light: [[0, '#a3e635'], [0.4, '#65a30d'], [0.75, '#3f6212'], [1, '#1a2e05']] },
   particle: { dark: [[0, '#e11d48'], [0.4, '#fb7185'], [0.75, '#fecdd3'], [1, '#ffffff']],
               light: [[0, '#fecdd3'], [0.4, '#fb7185'], [0.75, '#e11d48'], [1, '#881337']] },
+  spider: { dark: [[0, '#d97706'], [0.4, '#f59e0b'], [0.75, '#fde68a'], [1, '#ffffff']],
+            light: [[0, '#fde68a'], [0.4, '#f59e0b'], [0.75, '#b45309'], [1, '#78350f']] },
 };
 const cscale = k => SCALES[k][THEME];
 
@@ -1617,6 +1619,129 @@ class SvmParticleSwarm {
   }
 }
 
+/** Social Spider Optimization (Cuevas et al., 2013) minimising CV error over (log10 C, log10 gamma).
+ *  Same interface as SvmFireflySwarm. The colony is split into females (65–90 %) and males.
+ *  Females move toward (prob. PF) or away from the nearest better spider and the best spider, weighted by the
+ *  web vibration Vib = w_j·e^(−d²); dominant males move toward the nearest female, the others toward the males'
+ *  weighted mean; then every dominant male mates with the females within radius r and the offspring replaces
+ *  the worst spider if it is better. Offspring cost evaluations, so one iteration costs n + (number of matings). */
+class SvmSocialSpider {
+  static exactBudget = true;     // the benchmark stops it at exactly the budget (offspring make iterations uneven)
+  constructor(unit, surface, p) {
+    this.s = surface;
+    this.lo = [surface.xlo, surface.ylo];
+    this.hi = [surface.xhi, surface.yhi];
+    this.range = [surface.xhi - surface.xlo, surface.yhi - surface.ylo];
+    this.rMate = (this.range[0] + this.range[1]) / 4;          // Σ(hi − lo) / (2·D), D = 2
+    this.x = unit.map(([u, v]) => [this.lo[0] + u * this.range[0], this.lo[1] + v * this.range[1]]);
+    this.err = this.x.map(([x, y]) => surface.error(x, y));
+    this.evals = this.x.length;
+    this.fFrac = 0.9 - Math.random() * 0.25;                   // share of females, drawn once per colony
+    this.nf = this.femaleCount(this.x.length);
+    this.delta = p.delta;                                      // random-step scale (may be damped)
+    this.iter = 0;
+    this.offspring = 0;                                        // offspring evaluated so far
+    this.links = [];
+    this.trails = this.x.map(q => [q.slice()]);
+    this.bestErr = Infinity;
+    this.bestPos = null;
+    this.updateBest();
+  }
+  get ctl() { return this.delta; }
+  set ctl(v) { this.delta = v; }
+  femaleCount(n) { return clamp(Math.floor(this.fFrac * n), 1, n - 1); }
+
+  updateBest() {
+    this.err.forEach((v, i) => { if (v < this.bestErr) { this.bestErr = v; this.bestPos = this.x[i].slice(); } });
+  }
+
+  /** Vibration links of the last iteration: spider -> the spider it moved toward (or away from). */
+  forEachSegment(X, cb) {
+    const L = this.links;
+    for (let k = 0; k < L.length; k += 2) if (X[L[k]] && X[L[k + 1]]) cb(X[L[k]], X[L[k + 1]]);
+  }
+
+  resize(n) {
+    const { lo, range } = this;
+    this.x.length = this.err.length = this.trails.length = Math.min(this.x.length, n);
+    while (this.x.length < n) {
+      const q = [lo[0] + Math.random() * range[0], lo[1] + Math.random() * range[1]];
+      this.x.push(q); this.err.push(this.s.error(q[0], q[1])); this.trails.push([q.slice()]);
+      this.evals++;
+    }
+    this.nf = this.femaleCount(n);
+    this.links = [];
+    this.updateBest();
+  }
+
+  /** Fitness weight in [0, 1]: best spider 1, worst 0. */
+  weights() {
+    let b = Infinity, w = -Infinity;
+    for (const v of this.err) { if (v < b) b = v; if (v > w) w = v; }
+    return this.err.map(v => (w - b < 1e-15 ? 1 : (w - v) / (w - b)));
+  }
+
+  /** ONE iteration. p = { pf, damp }; cap = evaluation budget (the benchmark passes it; the live tab does not). */
+  step(p, cap = Infinity) {
+    const n = this.x.length, X = this.x, E = this.err, nf = this.nf, { lo, hi, range } = this, dl = this.delta;
+    let wt = this.weights(), b = 0;
+    for (let i = 1; i < n; i++) if (E[i] < E[b]) b = i;
+    const d2 = (i, j) => { const u = (X[j][0] - X[i][0]) / range[0], v = (X[j][1] - X[i][1]) / range[1]; return u * u + v * v; };
+    const vib = (i, j) => wt[j] * Math.exp(-d2(i, j));          // vibration spider i perceives from spider j
+    const nearest = (i, ok) => { let k = -1, best = Infinity; for (let j = 0; j < n; j++) if (j !== i && ok(j)) { const d = d2(i, j); if (d < best) { best = d; k = j; } } return k; };
+    const rnd = () => Math.random() - 0.5;
+    const next = X.map(q => q.slice()), links = [];
+
+    // Females: cooperative operator (attraction with probability PF, otherwise repulsion)
+    for (let i = 0; i < nf; i++) {
+      const c = nearest(i, j => wt[j] > wt[i]);
+      let px = 0, py = 0;
+      if (c >= 0) { const v = Math.random() * vib(i, c); px += v * (X[c][0] - X[i][0]); py += v * (X[c][1] - X[i][1]); links.push(i, c); }
+      if (i !== b) { const v = Math.random() * vib(i, b); px += v * (X[b][0] - X[i][0]); py += v * (X[b][1] - X[i][1]); links.push(i, b); }
+      const sg = Math.random() < p.pf ? 1 : -1, d = Math.random() * dl;
+      next[i] = [X[i][0] + sg * px + d * rnd(), X[i][1] + sg * py + d * rnd()];
+    }
+    // Males: dominant -> nearest female, non-dominant -> weighted mean of the males
+    const wm = wt.slice(nf), med = median(wm), ws = wm.reduce((a, v) => a + v, 0) || 1e-12;
+    const mx = wm.reduce((a, v, k) => a + v * X[nf + k][0], 0) / ws, my = wm.reduce((a, v, k) => a + v * X[nf + k][1], 0) / ws;
+    for (let i = nf; i < n; i++) {
+      const a = Math.random();
+      if (wt[i] > med) {
+        const f = nearest(i, j => j < nf), v = a * vib(i, f), d = Math.random() * dl;
+        next[i] = [X[i][0] + v * (X[f][0] - X[i][0]) + d * rnd(), X[i][1] + v * (X[f][1] - X[i][1]) + d * rnd()];
+        links.push(i, f);
+      } else next[i] = [X[i][0] + a * (mx - X[i][0]), X[i][1] + a * (my - X[i][1])];
+    }
+    let iterBest = Infinity;
+    for (let i = 0; i < n; i++) {
+      X[i][0] = clamp(next[i][0], lo[0], hi[0]); X[i][1] = clamp(next[i][1], lo[1], hi[1]);
+      if (this.evals < cap) { E[i] = this.s.error(X[i][0], X[i][1]); this.evals++; if (E[i] < iterBest) iterBest = E[i]; }
+      const tr = this.trails[i]; tr.push(X[i].slice()); if (tr.length > 10) tr.shift();
+    }
+    // Mating: dominant male + females within r -> one offspring (coordinates by weight-proportional roulette)
+    wt = this.weights();
+    const medM = median(wt.slice(nf));
+    for (let m = nf; m < n && this.evals < cap; m++) {
+      if (wt[m] <= medM) continue;
+      const grp = [m];
+      for (let j = 0; j < nf; j++) if (Math.hypot(X[j][0] - X[m][0], X[j][1] - X[m][1]) <= this.rMate) grp.push(j);
+      if (grp.length < 2) continue;
+      const tot = grp.reduce((a, j) => a + wt[j] + 1e-12, 0);
+      const pick = () => { let r = Math.random() * tot; for (const j of grp) { r -= wt[j] + 1e-12; if (r <= 0) return j; } return grp[grp.length - 1]; };
+      const child = [X[pick()][0], X[pick()][1]];
+      const ec = this.s.error(child[0], child[1]); this.evals++; this.offspring++;
+      if (ec < iterBest) iterBest = ec;
+      let worst = 0; for (let i = 1; i < n; i++) if (E[i] > E[worst]) worst = i;
+      if (ec < E[worst]) { X[worst] = child; E[worst] = ec; this.trails[worst] = [child.slice()]; }
+    }
+    this.updateBest();
+    this.links = links;
+    this.iter++;
+    if (p.damp) this.delta *= 0.97;
+    return { iterBest: isFinite(iterBest) ? iterBest : this.bestErr, mean: E.reduce((a, v) => a + v, 0) / n, ctl: dl };
+  }
+}
+
 const SVM_SURF = SVM_DATA ? new SvmSurface(SVM_DATA) : null;
 
 function makeSvmApp(cfg) {
@@ -1661,6 +1786,7 @@ python precompute_svm_surface.py</pre>
   let unitInit = randomUnit(params.n);
   let swarm;
   const hist = { best: [], iterBest: [], mean: [], grid: [] };
+  const evalsHist = [];                       // evaluations used after each iteration (CSV)
   const conv = new ConvergenceTracker(50, 1e-9);
   let reached = null;                          // { iter, evals } when first within REACH_TOL
   let plotDirty = true, plotBusy = false, lastPlot = 0, plotMode = null, shown = false;
@@ -1702,6 +1828,7 @@ python precompute_svm_surface.py</pre>
     hist.iterBest.push((1 - iterBestErr) * 100);
     hist.mean.push((1 - meanErr) * 100);
     hist.grid.push(GRID.accuracy * 100);
+    evalsHist.push(swarm.evals);
   }
 
   function stepOnce() {
@@ -1724,6 +1851,7 @@ python precompute_svm_surface.py</pre>
   function rebuild() {
     swarm = new cfg.Swarm(unitInit, surface, params);
     for (const k in hist) hist[k].length = 0;
+    evalsHist.length = 0;
     conv.reset();
     reached = null;
     runner.reset();
@@ -1788,7 +1916,7 @@ python precompute_svm_surface.py</pre>
     if (!hist.best.length) return toast('Nothing to export yet', 'Run at least one iteration first.', cfg.color);
     const n = swarm.x.length;
     downloadCSV(`svm-${cfg.file}-convergence.csv`, ['iteration', 'evaluations', 'best_cv_accuracy_pct', 'iteration_best_pct', 'swarm_mean_pct', 'grid_optimum_pct'],
-      hist.best.map((b, i) => [i + 1, n * (i + 2), b.toFixed(4), hist.iterBest[i].toFixed(4), hist.mean[i].toFixed(4), hist.grid[i].toFixed(4)]));
+      hist.best.map((b, i) => [i + 1, evalsHist[i] ?? n * (i + 2), b.toFixed(4), hist.iterBest[i].toFixed(4), hist.mean[i].toFixed(4), hist.grid[i].toFixed(4)]));
   });
 
   // ---- Static grid-search info
@@ -1926,7 +2054,7 @@ python precompute_svm_surface.py</pre>
     $k('h-acc').textContent = txt;
     // Cost comparison
     $k('c-evals').textContent = swarm.evals.toLocaleString();
-    $k('c-formula').textContent = `(${n} ${cfg.agents} × ${it + 1} = initial + ${it} iterations)`;
+    $k('c-formula').textContent = cfg.formula ? cfg.formula(swarm, n, it) : `(${n} ${cfg.agents} × ${it + 1} = initial + ${it} iterations)`;
     const ratio = swarm.evals / GRID_EVALS;
     $k('c-bar-ff').style.width = Math.min(100, ratio * 100) + '%';
     $k('c-pct').textContent = (ratio * 100).toFixed(ratio < 0.1 ? 1 : 0) + ' %';
@@ -1997,8 +2125,308 @@ const svmpApp = makeSvmApp({
   }),
 });
 
+const svmsApp = makeSvmApp({
+  key: 'svms', file: 'social-spider', Name: 'Social Spider', Agent: 'Spider', agents: 'spiders', Swarm: SvmSocialSpider,
+  params: { pf: 0.7, delta: 1, n: 20, damp: false },
+  color: '#f59e0b', fill: 'rgba(245,158,11,.14)', scale: 'spider', halo3d: '#fde68a', halo2d: 'rgba(253,230,138,0.28)',
+  formula: (s, n, it) => `(${n} spiders × ${it + 1} = initial + ${it} iterations, + ${s.offspring} offspring from mating)`,
+  sliders: (host, params, { setCtl, setN }) => ({
+    pf: makeSlider(host, { sym: 'PF', label: 'Attraction probability', min: 0, max: 1, step: 0.05, value: params.pf,
+      tip: 'PF — chance that a female moves TOWARD the vibrations of better spiders; otherwise she is pushed away (repulsion keeps the colony exploring).', fmt: v => v.toFixed(2) },
+      v => { params.pf = v; }),
+    delta: makeSlider(host, { sym: 'δ', label: 'Random step', min: 0, max: 2, step: 0.05, value: params.delta,
+      tip: 'δ — size of the random step added to every female and dominant male, in decades of C and γ (each step is δ·rand·(rand − ½)). 0 = no random walk.', fmt: v => v.toFixed(2) },
+      v => { params.delta = v; setCtl(v); }),
+    n: makeSlider(host, { sym: 'n', label: 'Number of spiders', min: 5, max: 60, step: 1, value: params.n,
+      tip: 'n — colony size (65–90 % females). Applies immediately, even mid-run: extra spiders are removed, new ones appear at random spots.' }, setN),
+  }),
+});
+
 /* =========================================================================
-   8b. SVM TUNING: FIREFLY vs PSO — paired batch benchmark on the CV surface
+   8a. SVM 3-D: FIREFLY + SOCIAL SPIDER on one surface, live, same start, equal evaluations
+   Each tick advances whichever swarm has used fewer CV evaluations (both when tied), so the two
+   stay within one iteration of each other in cost even though Social Spider's offspring make its
+   iterations uneven. Both stop at the evaluation budget (Social Spider exactly, Firefly in steps of n).
+   ========================================================================= */
+function makeSvmDuoApp() {
+  const K = 'svm3d';
+  const $k = id => $('#' + K + '-' + id);
+  if (!SVM_SURF) {
+    $('#panel-' + K).innerHTML = '<div class="card data-missing"><h2>svm_surface.json was not found</h2><p>Run <code>python precompute_svm_surface.py</code>, copy the JSON into <code>src/data/</code> and reload.</p></div>';
+    return { runner: { state: 'ready', tick() {}, pause() {}, toggle() {} }, step() {}, reset() {}, onShow() {}, frame() {} };
+  }
+  const surface = SVM_SURF, GRID = SVM_DATA.best, GRID_EVALS = SVM_DATA.n_evaluations || surface.nx * surface.ny;
+  const REACH_TOL = 0.002, BG = '#060a14';
+  const plotDiv = $k('plot');
+  const hasPlotly = typeof window.Plotly !== 'undefined';
+  const pct = v => (v * 100).toFixed(2) + ' %';
+  const fmtSci = v => (v >= 0.01 && v < 1e4) ? String(+v.toPrecision(4)) : v.toExponential(2).replace('e+', 'e');
+
+  const A = {
+    ff: { name: 'Firefly', agent: 'Firefly', Swarm: SvmFireflySwarm, color: '#38bdf8', trail: 'rgba(56,189,248,0.55)', link: 'rgba(56,189,248,0.3)',
+          symbol: 'circle', emoji: '🪲', params: { alpha: 0.1, beta0: 1, gammaFF: 0.5, damp: false } },
+    sso: { name: 'Social Spider', agent: 'Spider', Swarm: SvmSocialSpider, color: '#f59e0b', trail: 'rgba(245,158,11,0.55)', link: 'rgba(245,158,11,0.3)',
+           symbol: 'diamond', emoji: '🕷️', params: { pf: 0.7, delta: 1, damp: false } },
+  };
+  const KEYS = ['ff', 'sso'];
+  const run = { n: 20, budget: 620 };
+  const view = { mode: '3d', links: false, trails: true, show: { ff: true, sso: true } };
+  const randomUnit = n => Array.from({ length: n }, () => [Math.random(), Math.random()]);
+  let unitInit = randomUnit(run.n);
+  const S = {};                                   // live swarms
+  const glide = { ff: null, sso: null };
+  const hist = { ff: [], sso: [], grid: [] }, xEvals = [];
+  const reached = { ff: null, sso: null };
+  let plotDirty = true, plotBusy = false, lastPlot = 0, plotMode = null, shown = false, uiDirty = true, finished = false;
+
+  const Zerr = surface.A.map(row => row.map(a => (1 - a) * 100));
+  let zmin = Infinity, zmax = -Infinity;
+  for (const row of Zerr) for (const v of row) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
+  const surfHover = 'log₁₀C = %{x:.2f}<br>log₁₀γ = %{y:.2f}<br>CV error = %{z:.2f} %<extra></extra>';
+
+  const chart = new LineChart($k('chart'), $k('chart-legend'), [
+    { key: 'ff', label: 'Firefly', color: A.ff.color, width: 2.4 },
+    { key: 'sso', label: 'Social Spider', color: A.sso.color, width: 2.4 },
+    { key: 'grid', label: 'Grid-search optimum', color: '#f472b6', width: 1.6, dash: [7, 5] },
+  ], { xName: 'Evaluations', xVal: i => xEvals[i] ?? (xEvals.length ? xEvals[xEvals.length - 1] : run.n) + (i - xEvals.length + 1) * run.n, emptyText: 'Press Play or Step — both swarms are plotted against CV evaluations used' });
+
+  const runner = new Runner(stepOnce, state => { playback.setRunning(state === 'running'); setStatusPill($k('status'), state); });
+  const glideMs = () => (runner.state === 'running' ? runner.interval * 0.85 : FF_STEP_GLIDE_MS);
+  for (const k of KEYS) glide[k] = new Glide(glideMs);
+
+  function stepOnce() {
+    if (finished) return 'finished';
+    const now = performance.now();
+    const ef = S.ff.evals, es = S.sso.evals;
+    const go = { ff: ef <= es && ef < run.budget, sso: es <= ef && es < run.budget };
+    if (!go.ff && !go.sso) go[ef < run.budget ? 'ff' : 'sso'] = true;      // the other one is already at the budget
+    for (const k of KEYS) {
+      if (!go[k] || S[k].evals >= run.budget) continue;
+      glide[k].begin(S[k].x, now);
+      S[k].step(A[k].params, run.budget);
+      if (!reached[k] && GRID.accuracy - (1 - S[k].bestErr) <= REACH_TOL) {
+        reached[k] = S[k].evals;
+        toast(`${A[k].name} within 0.2 %`, `${A[k].name} reached ${pct(1 - S[k].bestErr)} CV accuracy after ${S[k].evals} evaluations.`, A[k].color);
+      }
+    }
+    hist.ff.push((1 - S.ff.bestErr) * 100); hist.sso.push((1 - S.sso.bestErr) * 100); hist.grid.push(GRID.accuracy * 100);
+    xEvals.push(Math.max(S.ff.evals, S.sso.evals));
+    chart.invalidate();
+    plotDirty = uiDirty = true;
+    if (S.ff.evals >= run.budget && S.sso.evals >= run.budget) {
+      finished = true;
+      const d = (S.sso.bestErr - S.ff.bestErr) * 100;
+      const msg = Math.abs(d) < 1e-6 ? `Tie at ${pct(1 - S.ff.bestErr)}.`
+        : `${d < 0 ? 'Social Spider' : 'Firefly'} ahead by ${Math.abs(d).toFixed(3)} pp (${pct(1 - S.ff.bestErr)} vs ${pct(1 - S.sso.bestErr)}, Firefly vs Social Spider).`;
+      toast(`Budget of ${run.budget} evaluations used`, msg, '#f472b6');
+      return 'finished';
+    }
+  }
+
+  function rebuild() {
+    for (const k of KEYS) { S[k] = new A[k].Swarm(unitInit, surface, A[k].params); glide[k].clear(); reached[k] = null; }
+    for (const k in hist) hist[k].length = 0;
+    xEvals.length = 0;
+    finished = false;
+    runner.reset();
+    chart.setData(hist);
+    plotDirty = uiDirty = true;
+  }
+  function reset() {
+    if (unitInit.length !== run.n) { unitInit = unitInit.slice(0, run.n); while (unitInit.length < run.n) unitInit.push([Math.random(), Math.random()]); }
+    rebuild();
+  }
+
+  // ---- Controls
+  const playback = mountPlayback($k('playback'), {
+    speed: 2, newLabel: 'New instance (random shared start)',
+    onToggle: () => { if (finished) rebuild(); runner.toggle(); },
+    onStep: () => runner.step(),
+    onReset: () => reset(),
+    onNew: () => { unitInit = randomUnit(run.n); rebuild(); },
+    onSpeed: v => { runner.speed = v; },
+  });
+  runner.speed = 2;
+  const fp = A.ff.params, sp = A.sso.params;
+  const ffHost = $k('ff-params'), ssoHost = $k('sso-params'), runHost = $k('run-params');
+  makeSlider(ffHost, { sym: 'α', label: 'Randomness', min: 0, max: 0.5, step: 0.01, value: fp.alpha, fmt: v => v.toFixed(2),
+    tip: 'α — Firefly random step as a fraction of each axis range.' }, v => { fp.alpha = v; S.ff.ctl = v; });
+  makeSlider(ffHost, { sym: 'β₀', label: 'Attractiveness', min: 0, max: 2, step: 0.05, value: fp.beta0, fmt: v => v.toFixed(2),
+    tip: 'β₀ — attraction at distance 0.' }, v => { fp.beta0 = v; });
+  makeSlider(ffHost, { sym: 'γ<sub>ff</sub>', label: 'Light absorption', min: 0.01, max: 3, step: 0.01, value: fp.gammaFF, fmt: v => v.toFixed(2),
+    tip: 'γ_ff — how fast firefly attraction fades with distance (not the SVM γ).' }, v => { fp.gammaFF = v; });
+  makeSlider(ssoHost, { sym: 'PF', label: 'Attraction probability', min: 0, max: 1, step: 0.05, value: sp.pf, fmt: v => v.toFixed(2),
+    tip: 'PF — chance a female moves toward better spiders instead of away.' }, v => { sp.pf = v; });
+  makeSlider(ssoHost, { sym: 'δ', label: 'Random step', min: 0, max: 2, step: 0.05, value: sp.delta, fmt: v => v.toFixed(2),
+    tip: 'δ — Social Spider random step, in decades of C and γ.' }, v => { sp.delta = v; S.sso.ctl = v; });
+  const nSl = makeSlider(runHost, { sym: 'n', label: 'Agents per swarm', min: 5, max: 60, step: 1, value: run.n,
+    tip: 'n — fireflies and spiders in each swarm (both start from the same n points). Applies on Reset.' }, v => { run.n = v; nSl.setPending(v !== S.ff.x.length); });
+  makeSlider(runHost, { sym: 'B', label: 'Evaluation budget', min: 100, max: 2000, step: 20, value: run.budget,
+    tip: 'Both swarms stop after this many CV evaluations (Social Spider’s offspring included).' },
+    v => { run.budget = v; if (finished && (S.ff.evals < v || S.sso.evals < v)) { finished = false; runner.reset(); } uiDirty = true; });
+  $k('damp-ff').addEventListener('change', e => { fp.damp = e.target.checked; });
+  $k('damp-sso').addEventListener('change', e => { sp.damp = e.target.checked; });
+  $k('links').addEventListener('change', e => { view.links = e.target.checked; plotDirty = true; });
+  $k('trails').addEventListener('change', e => { view.trails = e.target.checked; plotDirty = true; });
+  $k('show-ff').addEventListener('change', e => { view.show.ff = e.target.checked; plotDirty = true; });
+  $k('show-sso').addEventListener('change', e => { view.show.sso = e.target.checked; plotDirty = true; });
+  $k('mode').addEventListener('click', e => {
+    const b = e.target.closest('button[data-mode]');
+    if (!b || b.dataset.mode === view.mode) return;
+    view.mode = b.dataset.mode;
+    $k('mode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    $k('sub').textContent = view.mode === '3d' ? 'Drag to rotate, scroll to zoom — even while running.' : 'Drag to zoom into a region, double-click to zoom out.';
+    plotDirty = true;
+  });
+  $k('png').addEventListener('click', () => {
+    if (hasPlotly) Plotly.downloadImage(plotDiv, { format: 'png', filename: 'svm-firefly-vs-social-spider-' + view.mode, width: plotDiv.clientWidth * 2, height: plotDiv.clientHeight * 2 });
+  });
+  $k('csv').addEventListener('click', () => {
+    if (!hist.ff.length) return toast('Nothing to export yet', 'Run at least one step first.', A.sso.color);
+    downloadCSV('svm-firefly-vs-social-spider-race.csv', ['step', 'evaluations', 'firefly_best_pct', 'social_spider_best_pct', 'grid_optimum_pct'],
+      hist.ff.map((v, i) => [i + 1, xEvals[i], v.toFixed(4), hist.sso[i].toFixed(4), hist.grid[i].toFixed(4)]));
+  });
+  $k('g-c').textContent = fmtSci(GRID.C); $k('g-g').textContent = fmtSci(GRID.gamma); $k('g-acc').textContent = pct(GRID.accuracy);
+
+  // ---- Plot
+  function segs(pairsFn, zFn) {
+    const x = [], y = [], z = [];
+    pairsFn((a, b) => { x.push(a[0], b[0], null); y.push(a[1], b[1], null); if (zFn) z.push(zFn(a), zFn(b), null); });
+    return { x, y, z };
+  }
+  // ---- Emoji overlay for the 3-D view: one absolutely positioned <span> per agent, re-projected every frame.
+  const EMOJI_FONT = 'Segoe UI Emoji, Apple Color Emoji, Noto Color Emoji, sans-serif';
+  let emojiPts = [];                               // [x, y, z, emoji] in data units, filled by buildTraces
+  const overlay = document.createElement('div');
+  overlay.className = 'emoji-layer';
+  $k('wrap').appendChild(overlay);
+  const spans = [];
+  function drawEmojiOverlay() {
+    const sc = view.mode === '3d' && plotDiv._fullLayout?.scene?._scene;
+    const cp = sc?.glplot?.cameraParams;
+    if (!cp || !emojiPts.length) { overlay.style.display = 'none'; return; }
+    overlay.style.display = '';
+    const ds = sc.dataScale, W = plotDiv.clientWidth, H = plotDiv.clientHeight;
+    const mul = (m, v) => [0, 1, 2, 3].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]);  // column-major 4×4
+    while (spans.length < emojiPts.length) { const e = document.createElement('span'); overlay.appendChild(e); spans.push(e); }
+    spans.forEach((e, i) => {
+      const q = emojiPts[i];
+      if (!q) { e.style.display = 'none'; return; }
+      const c = mul(cp.projection, mul(cp.view, mul(cp.model, [q[0] * ds[0], q[1] * ds[1], q[2] * ds[2], 1])));
+      if (c[3] <= 0) { e.style.display = 'none'; return; }
+      const px = (c[0] / c[3] + 1) / 2 * W, py = (1 - c[1] / c[3]) / 2 * H;
+      e.style.display = px < -20 || py < -20 || px > W + 20 || py > H + 20 ? 'none' : '';
+      e.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px) translate(-50%, -50%)`;
+      if (e.textContent !== q[3]) e.textContent = q[3];
+    });
+  }
+
+  function buildTraces(now) {
+    const traces = [], is3d = view.mode === '3d';
+    emojiPts = [];
+    const zOff = (zmax - zmin) * 0.045, zOf = p => surface.error(p[0], p[1]) * 100 + zOff;
+    if (is3d) traces.push({ type: 'surface', uid: 'surf', x: surface.xs, y: surface.ys, z: Zerr, colorscale: cscale('surface'), showscale: false, opacity: 0.82,
+      lighting: { ambient: 0.65, diffuse: 0.55, specular: 0.25, roughness: 0.55, fresnel: 0.2 }, contours: { z: { show: false } }, hovertemplate: surfHover });
+    else traces.push({ type: 'contour', uid: 'surf2d', x: surface.xs, y: surface.ys, z: Zerr, colorscale: cscale('surface'), showscale: false,
+      contours: { coloring: 'heatmap' }, ncontours: 24, line: { width: 0.6, color: C('rgba(255,255,255,0.15)') }, hovertemplate: surfHover });
+    const T = is3d ? 'scatter3d' : 'scatter';
+    for (const k of KEYS) {
+      if (!view.show[k]) continue;
+      const s = S[k], a = A[k], X = glide[k].positions(s.x, now), E = s.err;
+      const xs = X.map(p => p[0]), ys = X.map(p => p[1]), zs = is3d ? X.map(zOf) : undefined;
+      const z3 = zFn => (is3d ? zFn : undefined);
+      if (view.trails) traces.push({ type: T, uid: k + '-trail', mode: 'lines', hoverinfo: 'skip', line: { color: a.trail, width: is3d ? 3 : 1.5 },
+        ...segs(cb => s.trails.forEach((tr, i) => { for (let j = 1; j < tr.length; j++) cb(tr[j - 1], j === tr.length - 1 ? X[i] : tr[j]); }), z3(zOf)) });
+      if (view.links) traces.push({ type: T, uid: k + '-link', mode: 'lines', hoverinfo: 'skip', line: { color: a.link, width: is3d ? 2 : 1 },
+        ...segs(cb => s.forEachSegment(X, cb), z3(zOf)) });
+      const custom = X.map((p, i) => [10 ** p[0], 10 ** p[1], (1 - E[i]) * 100, i + 1]);
+      // Each agent is its emoji on a soft disc in the algorithm's colour (the disc keeps the dark 🕷️ visible on the dark theme).
+      // 2-D: Plotly draws the emoji as SVG text. 3-D: WebGL text cannot draw colour emoji, so the disc is the trace and the emoji
+      // is an HTML overlay projected through the scene camera (see drawEmojiOverlay).
+      if (is3d) X.forEach((p, i) => emojiPts.push([p[0], p[1], zs[i], a.emoji]));
+      traces.push({ type: T, uid: k + '-pts', mode: is3d ? 'markers' : 'markers+text', x: xs, y: ys, ...(is3d ? { z: zs } : {}), customdata: custom,
+        ...(is3d ? {} : { text: X.map(() => a.emoji), textposition: 'middle center', textfont: { size: 20, family: EMOJI_FONT } }),
+        hovertemplate: `${a.agent} #%{customdata[3]}<br>C = %{customdata[0]:.4g}, γ = %{customdata[1]:.4g}<br>CV accuracy = %{customdata[2]:.2f} %<extra>${a.name}</extra>`,
+        marker: { symbol: 'circle', size: is3d ? 15 : 26, color: C(a.color), opacity: 0.45, line: { width: 0 } } });
+      const [bx, by] = s.bestPos;
+      traces.push({ type: T, uid: k + '-best', mode: 'markers', x: [bx], y: [by], ...(is3d ? { z: [zOf(s.bestPos) + zOff] } : {}),
+        hovertemplate: `${a.name} best so far<br>C = ${fmtSci(10 ** bx)}, γ = ${fmtSci(10 ** by)}<br>CV accuracy = ${pct(1 - s.bestErr)}<extra></extra>`,
+        marker: { symbol: is3d ? (k === 'ff' ? 'circle-open' : 'diamond-open') : (k === 'ff' ? 'circle-open' : 'diamond-open'), size: is3d ? 14 : 22, color: C(a.color), line: { color: C(a.color), width: 3 } } });
+    }
+    const star = `Grid-search best (${GRID_EVALS} evaluations)<br>C = ${fmtSci(GRID.C)}, γ = ${fmtSci(GRID.gamma)}<br>CV accuracy = ${pct(GRID.accuracy)}<extra></extra>`;
+    if (is3d) traces.push({ type: 'scatter3d', uid: 'opt', mode: 'markers+text', x: [GRID.log_c], y: [GRID.log_gamma], z: [(1 - GRID.accuracy) * 100 + zOff * 2.5],
+      text: ['★ grid-search best'], textposition: 'top center', textfont: { color: C('#fbcfe8'), size: 12 },
+      marker: { symbol: 'cross', size: 6, color: C('#f472b6') }, hovertemplate: star });
+    else traces.push({ type: 'scatter', uid: 'opt', mode: 'markers', x: [GRID.log_c], y: [GRID.log_gamma],
+      marker: { symbol: 'star', size: 20, color: C('#f472b6'), line: { color: '#fff', width: 1.2 } }, hovertemplate: star });
+    return traces;
+  }
+  function buildLayout() {
+    const axis = title => ({ title: { text: title }, color: C('#8b9ab4'), gridcolor: C('rgba(148,163,184,0.14)'), zerolinecolor: C('rgba(148,163,184,0.25)'),
+      backgroundcolor: C(BG), showbackground: true, showspikes: false });
+    const base = { paper_bgcolor: C(BG), plot_bgcolor: C(BG), showlegend: false, font: { family: 'Inter, system-ui, sans-serif', color: C('#8b9ab4'), size: 11 },
+      hoverlabel: { bgcolor: C('#0b1222'), bordercolor: C('#334155'), font: { color: C('#e2e8f0'), family: 'Inter' } } };
+    const xr = [surface.xlo, surface.xhi], yr = [surface.ylo, surface.yhi];
+    if (view.mode === '3d') return { ...base, margin: { l: 0, r: 0, t: 0, b: 0 }, uirevision: K + '-3d',
+      scene: { xaxis: { ...axis('log₁₀ C'), range: xr }, yaxis: { ...axis('log₁₀ γ (SVM)'), range: yr }, zaxis: axis('CV error (%)'),
+        aspectmode: 'manual', aspectratio: { x: 1, y: 1, z: 0.62 }, camera: { eye: { x: -1.25, y: -1.25, z: 0.85 }, center: { x: 0, y: 0, z: -0.12 } } } };
+    return { ...base, margin: { l: 56, r: 18, t: 18, b: 46 }, uirevision: K + '-2d', hovermode: 'closest',
+      xaxis: { ...axis('log₁₀ C'), range: xr, zeroline: false, constrain: 'domain' },
+      yaxis: { ...axis('log₁₀ γ (SVM)'), range: yr, zeroline: false, scaleanchor: 'x', scaleratio: 1, constrain: 'domain' } };
+  }
+  const PLOT_CONFIG = { responsive: true, displaylogo: false, modeBarButtonsToRemove: ['toImage', 'resetCameraLastSave3d'] };
+  function renderPlot(now) {
+    if (glide.ff.active || glide.sso.active) plotDirty = true;
+    if (!hasPlotly || !shown || !plotDirty || plotBusy) return;
+    if (runner.state === 'running' && now - lastPlot < 40) return;
+    plotDirty = false; plotBusy = true; lastPlot = now;
+    let p;
+    if (plotMode !== view.mode) { Plotly.purge(plotDiv); p = Plotly.newPlot(plotDiv, buildTraces(now), buildLayout(), PLOT_CONFIG); plotMode = view.mode; }
+    else p = Plotly.react(plotDiv, buildTraces(now), buildLayout(), PLOT_CONFIG);
+    Promise.resolve(p).catch(err => console.error(err)).finally(() => { plotBusy = false; });
+  }
+
+  // ---- Stats
+  const spread = X => { const n = X.length, cx = X.reduce((a, p) => a + p[0], 0) / n, cy = X.reduce((a, p) => a + p[1], 0) / n;
+    return X.reduce((a, p) => a + Math.hypot(p[0] - cx, p[1] - cy), 0) / n; };
+  function updateUI() {
+    if (!uiDirty) return;
+    uiDirty = false;
+    for (const k of KEYS) {
+      const s = S[k], acc = 1 - s.bestErr, gap = Math.max(0, GRID.accuracy - acc), [bx, by] = s.bestPos;
+      $k(k + '-acc').textContent = pct(acc);
+      $k(k + '-evals').textContent = `${s.evals} / ${run.budget}`;
+      $k(k + '-iter').textContent = s.iter;
+      const g = $k(k + '-gap'); g.textContent = gap * 100 < 0.005 ? '0.00 %' : '−' + (gap * 100).toFixed(2) + ' %'; g.style.color = gap <= REACH_TOL ? '#86efac' : '';
+      $k(k + '-spread').textContent = spread(s.x).toFixed(2);
+      $k(k + '-reach').textContent = reached[k] ? reached[k] + ' evals' : '—';
+      $k(k + '-bar').style.width = Math.min(100, s.evals / run.budget * 100) + '%';
+      $k('h-' + k + '-c').textContent = fmtSci(10 ** bx); $k('h-' + k + '-g').textContent = fmtSci(10 ** by); $k('h-' + k + '-acc').textContent = pct(acc);
+    }
+    $k('sso-off').textContent = S.sso.offspring;
+    const d = (S.ff.bestErr - S.sso.bestErr) * 100, lead = $k('lead');
+    lead.className = 'duo-lead ' + (Math.abs(d) < 1e-6 ? 'tie' : d > 0 ? 'sso' : 'ff');
+    lead.innerHTML = !hist.ff.length ? 'Both swarms start from the same points. Press <b>Play</b>.'
+      : Math.abs(d) < 1e-6 ? `<b>Level</b> at ${pct(1 - S.ff.bestErr)}`
+      : `<b>${d > 0 ? 'Social Spider' : 'Firefly'}</b> ahead by ${Math.abs(d).toFixed(3)} pp` + (finished ? ' — budget used' : '');
+    $k('hud').innerHTML = `${A.ff.emoji} Firefly <b>${S.ff.evals}</b> · ${A.sso.emoji} Social Spider <b>${S.sso.evals}</b> evaluations of ${run.budget}`;
+  }
+
+  if (!hasPlotly) plotDiv.innerHTML = '<div class="plot-fallback">Plotly.js could not be loaded.</div>';
+  rebuild();
+  return {
+    runner,
+    step: () => { if (finished) rebuild(); runner.step(); },
+    reset,
+    onShow() { shown = true; plotDirty = true; chart.resize(); if (hasPlotly && plotMode) Plotly.Plots.resize(plotDiv); },
+    onTheme() { chart.retheme(); plotDirty = uiDirty = true; },
+    frame(now) { renderPlot(now); drawEmojiOverlay(); updateUI(); chart.draw(); },
+  };
+}
+const svmDuoApp = makeSvmDuoApp();
+
+/* =========================================================================
+   8b. SVM TUNING: FIREFLY vs PSO / FIREFLY vs SOCIAL SPIDER — paired batch benchmark on the CV surface
    ========================================================================= */
 /** Wilcoxon signed-rank test for paired samples (two-sided, normal approximation, zero differences dropped, tie-corrected). */
 function signedRank(a, b) {
@@ -2022,47 +2450,52 @@ function signedRank(a, b) {
 }
 const fmtP = p => (p < 1e-4 ? 'p < 0.0001' : 'p = ' + p.toFixed(4));
 
-const svmCmpApp = (() => {
+/** Paired batch benchmark "Firefly vs <B>" on the CV surface. cfg = { key, b: { k, name, Swarm, app, color, fill, symbol, desc, damp } }.
+ *  Used twice: SVM: Firefly vs PSO (key svmcmp) and SVM: Firefly vs Social Spider (key svmsso). */
+function makeSvmCmpApp(cfg) {
+  const K = cfg.key, Bc = cfg.b, bk = Bc.k;
+  const $k = id => $('#' + K + '-' + id);
   if (!SVM_SURF) {
-    $('#panel-svmcmp').innerHTML = '<div class="card data-missing"><h2>svm_surface.json was not found</h2><p>Run <code>python precompute_svm_surface.py</code>, copy the JSON into <code>src/data/</code> and reload.</p></div>';
+    $('#panel-' + K).innerHTML = '<div class="card data-missing"><h2>svm_surface.json was not found</h2><p>Run <code>python precompute_svm_surface.py</code>, copy the JSON into <code>src/data/</code> and reload.</p></div>';
     return { runner: { state: 'ready', tick() {}, pause() {}, toggle() {} }, step() {}, reset() {}, onShow() {}, frame() {} };
   }
   const surface = SVM_SURF, GRID = SVM_DATA.best, GRID_EVALS = SVM_DATA.n_evaluations || surface.nx * surface.ny;
   const TOL = 0.002, STRICT = 0.0005, CP = 50;
   const hasPlotly = typeof window.Plotly !== 'undefined';
   const BG = '#060a14';
-  const name = { ff: 'Firefly', pso: 'PSO' };
+  const name = { ff: 'Firefly', [bk]: Bc.name };
   const params = { runs: 50, budget: 620 };
+  const emptyNote = `<div class="empty-note">Press <b>Run benchmark</b> to tune the SVM with Firefly and ${Bc.name} side by side.</div>`;
   let results = null, running = false, runToken = 0, shown = false, plotDirty = true;
-  const curves = { ffMean: [], ffMed: [], psoMean: [], psoMed: [], grid: [] };
+  const curves = { ffMean: [], ffMed: [], bMean: [], bMed: [], grid: [] };
   const budgetOf = () => (results ? results.budget : params.budget);
 
-  const chart = new LineChart($('#svmcmp-chart'), $('#svmcmp-chart-legend'), [
+  const chart = new LineChart($k('chart'), $k('chart-legend'), [
     { key: 'ffMean', label: 'Firefly mean', color: '#a3e635', width: 2.4, fill: 'rgba(163,230,53,.10)' },
     { key: 'ffMed', label: 'Firefly median', color: '#a3e635', width: 1.4, dash: [4, 4], hidden: true },
-    { key: 'psoMean', label: 'PSO mean', color: '#fb7185', width: 2.4, fill: 'rgba(251,113,133,.10)' },
-    { key: 'psoMed', label: 'PSO median', color: '#fb7185', width: 1.4, dash: [4, 4], hidden: true },
+    { key: 'bMean', label: `${Bc.name} mean`, color: Bc.color, width: 2.4, fill: Bc.fill },
+    { key: 'bMed', label: `${Bc.name} median`, color: Bc.color, width: 1.4, dash: [4, 4], hidden: true },
     { key: 'grid', label: 'Grid-search optimum', color: '#f472b6', width: 1.6, dash: [7, 5] },
   ], { xName: 'Evaluations', xVal: i => Math.round((i + 1) * budgetOf() / CP),
        emptyText: 'Press Run benchmark — mean best CV accuracy of both algorithms will be plotted here' });
   chart.setData(curves);
 
-  const host = $('#svmcmp-params');
+  const host = $k('params');
   makeSlider(host, { label: 'Independent runs', min: 10, max: 200, step: 10, value: params.runs,
-    tip: 'How many paired runs: in each, Firefly and PSO start from the same random (C, γ) positions.' },
+    tip: `How many paired runs: in each, Firefly and ${Bc.name} start from the same random (C, γ) positions.` },
     v => { params.runs = v; });
   makeSlider(host, { label: 'Evaluation budget per run', min: 100, max: 3000, step: 20, value: params.budget,
     tip: 'CV evaluations each algorithm may use per run (one evaluation = one 5-fold CV = 5 SVM fits). Grid search used 3,600.',
     fmt: v => v.toLocaleString() }, v => { params.budget = v; renderSettings(); });
 
   function renderSettings() {
-    const f = svmApp.params, p = svmpApp.params;
+    const f = svmApp.params, p = Bc.app.params;
     const its = q => `${Math.max(0, Math.floor((params.budget - q.n) / q.n))} iterations`;
-    $('#svmcmp-settings').innerHTML = `
+    $k('settings').innerHTML = `
       <span class="h ff">Firefly</span><span>n = ${f.n} · ${its(f)}</span>
       <span></span><span>α = ${f.alpha}, β₀ = ${f.beta0}, γ<sub>ff</sub> = ${f.gammaFF}${f.damp ? ', α damped' : ''}</span>
-      <span class="h pso">PSO</span><span>n = ${p.n} · ${its(p)}</span>
-      <span></span><span>w = ${p.w}, c₁ = ${p.c1}, c₂ = ${p.c2}${p.damp ? ', w damped' : ''}</span>`;
+      <span class="h ${bk}">${Bc.name}</span><span>n = ${p.n} · ${Bc.Swarm.exactBudget ? 'stops at the budget' : its(p)}</span>
+      <span></span><span>${Bc.desc(p)}</span>`;
   }
 
   /** One complete run of one algorithm under the evaluation budget. */
@@ -2077,7 +2510,8 @@ const svmCmpApp = (() => {
       while (next <= CP && s.evals >= next * budget / CP) { curve.push(acc * 100); next++; }
     };
     check();
-    while (s.evals + n <= budget) { s.step(p); check(); }
+    if (Swarm.exactBudget) while (s.evals < budget) { s.step(p, budget); check(); }
+    else while (s.evals + n <= budget) { s.step(p); check(); }
     while (curve.length < CP) curve.push((1 - s.bestErr) * 100);
     const [bx, by] = s.bestPos;
     const spread = s.x.reduce((a, q) => a + Math.hypot(q[0] - bx, q[1] - by), 0) / n;
@@ -2089,11 +2523,11 @@ const svmCmpApp = (() => {
     if (running) return;
     running = true;
     const token = ++runToken, runs = params.runs, budget = params.budget;
-    const pf = { ...svmApp.params }, pp = { ...svmpApp.params };   // snapshot: sliders moved mid-run do not change the experiment
-    results = { runs, budget, pf, pp, ff: [], pso: [] };
+    const pf = { ...svmApp.params }, pp = { ...Bc.app.params };   // snapshot: sliders moved mid-run do not change the experiment
+    results = { runs, budget, pf, pp, ff: [], [bk]: [] };
     renderSettings();
-    $('#svmcmp-run').disabled = true;
-    setStatusPill($('#svmcmp-status'), 'running');
+    $k('run').disabled = true;
+    setStatusPill($k('status'), 'running');
     let r = 0;
     const tick = () => {
       if (token !== runToken) return;
@@ -2101,25 +2535,25 @@ const svmCmpApp = (() => {
       while (r < runs && performance.now() - t0 < 30) {
         const unit = Array.from({ length: Math.max(pf.n, pp.n) }, () => [Math.random(), Math.random()]);  // same start for both
         results.ff.push(runOne(SvmFireflySwarm, unit.slice(0, pf.n), pf, budget));
-        results.pso.push(runOne(SvmParticleSwarm, unit.slice(0, pp.n), pp, budget));
+        results[bk].push(runOne(Bc.Swarm, unit.slice(0, pp.n), pp, budget));
         r++;
       }
-      $('#svmcmp-progress').style.width = (100 * r / runs) + '%';
-      $('#svmcmp-progress-text').textContent = `Run ${r} / ${runs} · ${budget.toLocaleString()} CV evaluations per run per algorithm`;
+      $k('progress').style.width = (100 * r / runs) + '%';
+      $k('progress-text').textContent = `Run ${r} / ${runs} · ${budget.toLocaleString()} CV evaluations per run per algorithm`;
       updateCurves();
       plotDirty = true;
       if (r < runs) return setTimeout(tick, 0);
       running = false;
-      $('#svmcmp-run').disabled = false;
-      setStatusPill($('#svmcmp-status'), 'finished');
+      $k('run').disabled = false;
+      setStatusPill($k('status'), 'finished');
       renderResults();
-      toast('SVM benchmark finished', `${runs} paired runs of Firefly and PSO tuning C and γ. See the verdict for accuracy and speed.`, '#38bdf8');
+      toast('SVM benchmark finished', `${runs} paired runs of Firefly and ${Bc.name} tuning C and γ. See the verdict for accuracy and speed.`, '#38bdf8');
     };
     tick();
   }
 
   function updateCurves() {
-    for (const [alg, mk, dk] of [['ff', 'ffMean', 'ffMed'], ['pso', 'psoMean', 'psoMed']]) {
+    for (const [alg, mk, dk] of [['ff', 'ffMean', 'ffMed'], [bk, 'bMean', 'bMed']]) {
       const rs = results[alg];
       curves[mk] = []; curves[dk] = [];
       if (!rs.length) continue;
@@ -2133,7 +2567,7 @@ const svmCmpApp = (() => {
   }
 
   function renderResults() {
-    const R = results, A = R.ff, B = R.pso, N = R.runs;
+    const R = results, A = R.ff, B = R[bk], N = R.runs, BN = Bc.name;
     const col = (rs, k) => rs.map(x => x[k]);
     const rate = (rs, k) => rs.filter(x => x[k] != null).length / rs.length;
     const reached = (rs, k) => rs.filter(x => x[k] != null).map(x => x[k]);
@@ -2142,17 +2576,17 @@ const svmCmpApp = (() => {
     const accA = col(A, 'acc'), accB = col(B, 'acc');
     const tAcc = signedRank(accB, accA);
     const better = accB.filter((v, i) => v > accA[i] + 1e-12).length, worse = accB.filter((v, i) => v < accA[i] - 1e-12).length;
-    const diffs = accB.map((v, i) => (v - accA[i]) * 100);              // PSO − Firefly, in pp
+    const diffs = accB.map((v, i) => (v - accA[i]) * 100);              // B − Firefly, in pp
     // Winner = direction of the paired test (robust to a single outlier run), falling back to the median difference
-    const accWin = tAcc.z > 0 ? 'pso' : tAcc.z < 0 ? 'ff' : median(diffs) > 0 ? 'pso' : median(diffs) < 0 ? 'ff' : null;
-    const wins = accWin === 'pso' ? better : worse;
+    const accWin = tAcc.z > 0 ? bk : tAcc.z < 0 ? 'ff' : median(diffs) > 0 ? bk : median(diffs) < 0 ? 'ff' : null;
+    const wins = accWin === bk ? better : worse;
     const medGain = Math.abs(median(diffs));
     // Speed: evaluations to get within 0.2 pp; runs that never got there count as budget + n (censored)
     const cens = (rs, p) => rs.map(x => x.reach ?? R.budget + p.n);
     const spA = cens(A, R.pf), spB = cens(B, R.pp);
-    const tSp = signedRank(spB, spA);                                     // z > 0 ⇒ PSO needed more evaluations
+    const tSp = signedRank(spB, spA);                                     // z > 0 ⇒ B needed more evaluations
     const mA = medOr(reached(A, 'reach')), mB = medOr(reached(B, 'reach'));
-    const spWin = tSp.z < 0 ? 'pso' : tSp.z > 0 ? 'ff' : mA < mB ? 'ff' : mB < mA ? 'pso' : null;
+    const spWin = tSp.z < 0 ? bk : tSp.z > 0 ? 'ff' : mA < mB ? 'ff' : mB < mA ? bk : null;
     const sigA = tAcc.p < 0.05, sigS = tSp.p < 0.05;
     const mW = spWin === 'ff' ? mA : mB, mL = spWin === 'ff' ? mB : mA;
     const evTxt = v => (isFinite(v) ? v : 'never');
@@ -2161,9 +2595,9 @@ const svmCmpApp = (() => {
              : `<b class="${accWin}">${name[accWin]}</b> was better in ${wins} of ${N} runs, but the difference is <b>not</b> significant.`;
     const spLine = !spWin ? `<b>Neither is faster</b>: both got within 0.2 pp of the grid optimum after a median of ${evTxt(mA)} evaluations.`
       : sigS ? `<b class="${spWin}">${name[spWin]}</b> is significantly faster: median ${evTxt(mW)} vs ${evTxt(mL)} evaluations to get within 0.2 pp of the grid optimum.`
-             : `<b>Neither is significantly faster</b>: median ${evTxt(mA)} (Firefly) vs ${evTxt(mB)} (PSO) evaluations to get within 0.2 pp of the grid optimum.`;
-    $('#svmcmp-verdict').innerHTML = `<div class="verdict"><span class="vl"><span class="vk">Accuracy</span>${accLine}</span><span class="vl"><span class="vk">Speed</span>${spLine}</span>
-      <small>Paired Wilcoxon signed-rank tests over ${N} runs with shared starting positions. Accuracy: PSO better in ${better}, worse in ${worse}, tied in ${N - better - worse} runs (${fmtP(tAcc.p)}); the means in the table can disagree when one run gets stuck. Speed: ${fmtP(tSp.p)}. p &lt; 0.05 ⇒ significant. The grid optimum is ${(GRID.accuracy * 100).toFixed(2)} % after ${GRID_EVALS.toLocaleString()} evaluations.</small></div>`;
+             : `<b>Neither is significantly faster</b>: median ${evTxt(mA)} (Firefly) vs ${evTxt(mB)} (${BN}) evaluations to get within 0.2 pp of the grid optimum.`;
+    $k('verdict').innerHTML = `<div class="verdict"><span class="vl"><span class="vk">Accuracy</span>${accLine}</span><span class="vl"><span class="vk">Speed</span>${spLine}</span>
+      <small>Paired Wilcoxon signed-rank tests over ${N} runs with shared starting positions. Accuracy: ${BN} better in ${better}, worse in ${worse}, tied in ${N - better - worse} runs (${fmtP(tAcc.p)}); the means in the table can disagree when one run gets stuck. Speed: ${fmtP(tSp.p)}. p &lt; 0.05 ⇒ significant. The grid optimum is ${(GRID.accuracy * 100).toFixed(2)} % after ${GRID_EVALS.toLocaleString()} evaluations.</small></div>`;
 
     const pctF = v => (v * 100).toFixed(3) + ' %', ppF = v => (v * 100).toFixed(3) + ' pp', rateF = v => (100 * v).toFixed(0) + ' %';
     const evF = v => (isFinite(v) ? Math.round(v).toLocaleString() : 'never');
@@ -2190,22 +2624,22 @@ const svmCmpApp = (() => {
       ['Iterations / run', '', mean(col(A, 'iters')), mean(col(B, 'iters')), v => Math.round(v).toLocaleString(), null],
       ['Swarm size n', '', R.pf.n, R.pp.n, v => v, null],
     ];
-    let html = `<table class="cmp-table"><thead><tr><th style="text-align:left">${N} paired runs · ${R.budget.toLocaleString()} evals</th><th class="ff">Firefly</th><th class="pso">PSO</th><th style="text-align:center">Better</th></tr></thead><tbody>`;
+    let html = `<table class="cmp-table"><thead><tr><th style="text-align:left">${N} paired runs · ${R.budget.toLocaleString()} evals</th><th class="ff">Firefly</th><th class="${bk}">${BN}</th><th style="text-align:center">Better</th></tr></thead><tbody>`;
     for (const row of rows) {
       if (row[0] === 'sec') { html += `<tr class="sec"><th colspan="4">${row[1]}</th></tr>`; continue; }
       const [label, sub, a, b, fmt, dir, sds] = row;
       let w = null;
-      if (dir && Math.abs(a - b) > 1e-12 && !(a === Infinity && b === Infinity)) w = (dir === 'low' ? a < b : a > b) ? 'ff' : 'pso';
+      if (dir && Math.abs(a - b) > 1e-12 && !(a === Infinity && b === Infinity)) w = (dir === 'low' ? a < b : a > b) ? 'ff' : bk;
       const cell = (v, k, i) => `<td class="${w === k ? 'win ' + k : ''}">${fmt(v)}${sds ? ` <small style="color:var(--faint)">± ${(sds[i] * 100).toFixed(3)}</small>` : ''}</td>`;
-      html += `<tr><th>${label}${sub ? `<small>${sub}</small>` : ''}</th>${cell(a, 'ff', 0)}${cell(b, 'pso', 1)}<td class="tag">${w ? name[w] : dir ? 'tie' : ''}</td></tr>`;
+      html += `<tr><th>${label}${sub ? `<small>${sub}</small>` : ''}</th>${cell(a, 'ff', 0)}${cell(b, bk, 1)}<td class="tag">${w ? name[w] : dir ? 'tie' : ''}</td></tr>`;
     }
     html += '</tbody></table>';
-    html += `<div class="route-meta" style="margin-top:10px">Firefly: α = ${R.pf.alpha}, β₀ = ${R.pf.beta0}, γ<sub>ff</sub> = ${R.pf.gammaFF}${R.pf.damp ? ' (α damped)' : ''}. PSO: w = ${R.pp.w}, c₁ = ${R.pp.c1}, c₂ = ${R.pp.c2}${R.pp.damp ? ' (w × 0.97 per iteration, floor 0.4)' : ''}. Both read CV accuracy from the precomputed 60 × 60 surface (bilinear interpolation).</div>`;
-    $('#svmcmp-results').innerHTML = html;
+    html += `<div class="route-meta" style="margin-top:10px">Firefly: α = ${R.pf.alpha}, β₀ = ${R.pf.beta0}, γ<sub>ff</sub> = ${R.pf.gammaFF}${R.pf.damp ? ' (α damped)' : ''}. ${BN}: ${Bc.desc(R.pp)}. Both read CV accuracy from the precomputed 60 × 60 surface (bilinear interpolation).</div>`;
+    $k('results').innerHTML = html;
   }
 
   // ---- Plot: where each run's best (C, γ) ended, over the CV-error map
-  const plotDiv = $('#svmcmp-plot');
+  const plotDiv = $k('plot');
   const Zerr = surface.A.map(row => row.map(a => (1 - a) * 100));
   function renderPlot() {
     if (!hasPlotly || !shown || !plotDirty) return;
@@ -2222,13 +2656,13 @@ const svmCmpApp = (() => {
       { type: 'contour', x: surface.xs, y: surface.ys, z: Zerr, colorscale: cscale('surface'), showscale: false,
         contours: { coloring: 'heatmap' }, ncontours: 24, line: { width: 0.6, color: C('rgba(255,255,255,0.15)') },
         hovertemplate: 'log₁₀C = %{x:.2f}<br>log₁₀γ = %{y:.2f}<br>CV error = %{z:.2f} %<extra></extra>' },
-      dot('ff', '#a3e635', 'circle'), dot('pso', '#fb7185', 'diamond'),
+      dot('ff', '#a3e635', 'circle'), dot(bk, Bc.color, Bc.symbol),
       { type: 'scatter', mode: 'markers', name: 'Grid optimum', x: [GRID.log_c], y: [GRID.log_gamma],
         marker: { symbol: 'star', size: 20, color: C('#f472b6'), line: { color: '#fff', width: 1.2 } },
         hovertemplate: `Grid-search best (${GRID_EVALS} evaluations)<br>CV accuracy = ${(GRID.accuracy * 100).toFixed(2)} %<extra></extra>` },
     ];
     const axis = t => ({ title: { text: t }, color: C('#8b9ab4'), gridcolor: C('rgba(148,163,184,0.14)'), zeroline: false });
-    const layout = { paper_bgcolor: C(BG), plot_bgcolor: C(BG), margin: { l: 56, r: 18, t: 18, b: 46 }, uirevision: 'svmcmp',
+    const layout = { paper_bgcolor: C(BG), plot_bgcolor: C(BG), margin: { l: 56, r: 18, t: 18, b: 46 }, uirevision: K,
       font: { family: 'Inter, system-ui, sans-serif', color: C('#8b9ab4'), size: 11 }, hovermode: 'closest',
       hoverlabel: { bgcolor: C('#0b1222'), bordercolor: C('#334155'), font: { color: C('#e2e8f0'), family: 'Inter' } },
       showlegend: true, legend: { x: 0.01, y: 0.01, bgcolor: 'rgba(0,0,0,0)', font: { color: C('#cbd5e1') } },
@@ -2236,12 +2670,12 @@ const svmCmpApp = (() => {
     Plotly.react(plotDiv, traces, layout, { responsive: true, displaylogo: false });
   }
 
-  $('#svmcmp-run').addEventListener('click', start);
-  $('#svmcmp-csv').addEventListener('click', () => {
+  $k('run').addEventListener('click', start);
+  $k('csv').addEventListener('click', () => {
     if (!results || !results.ff.length) return toast('Nothing to export yet', 'Run the benchmark first.', '#38bdf8');
     const rows = [];
-    for (const alg of ['ff', 'pso']) results[alg].forEach((x, i) => rows.push([alg === 'ff' ? 'firefly' : 'pso', i + 1, x.acc.toFixed(6), x.pos[0].toFixed(4), x.pos[1].toFixed(4), x.gap.toFixed(6), x.reach ?? '', x.reachStrict ?? '', x.iters, x.evals, x.spread.toFixed(4), x.ms.toFixed(3)]));
-    downloadCSV('svm-firefly-vs-pso.csv', ['algorithm', 'run', 'best_cv_accuracy', 'log10_C', 'log10_gamma', 'gap_to_grid', 'evals_to_0.2pp', 'evals_to_0.05pp', 'iterations', 'evaluations', 'final_spread', 'cpu_ms'], rows);
+    for (const alg of ['ff', bk]) results[alg].forEach((x, i) => rows.push([alg === 'ff' ? 'firefly' : Bc.file, i + 1, x.acc.toFixed(6), x.pos[0].toFixed(4), x.pos[1].toFixed(4), x.gap.toFixed(6), x.reach ?? '', x.reachStrict ?? '', x.iters, x.evals, x.spread.toFixed(4), x.ms.toFixed(3)]));
+    downloadCSV(`svm-firefly-vs-${Bc.file}.csv`, ['algorithm', 'run', 'best_cv_accuracy', 'log10_C', 'log10_gamma', 'gap_to_grid', 'evals_to_0.2pp', 'evals_to_0.05pp', 'iterations', 'evaluations', 'final_spread', 'cpu_ms'], rows);
   });
 
   const runner = { get state() { return running ? 'running' : 'ready'; }, pause() {}, toggle: start, tick() {} };
@@ -2250,11 +2684,11 @@ const svmCmpApp = (() => {
     for (const k in curves) curves[k] = [];
     chart.setData(curves);
     plotDirty = true;
-    $('#svmcmp-run').disabled = false;
-    $('#svmcmp-progress').style.width = '0';
-    $('#svmcmp-verdict').innerHTML = '';
-    $('#svmcmp-results').innerHTML = '<div class="empty-note">Press <b>Run benchmark</b> to tune the SVM with Firefly and PSO side by side.</div>';
-    setStatusPill($('#svmcmp-status'), 'ready');
+    $k('run').disabled = false;
+    $k('progress').style.width = '0';
+    $k('verdict').innerHTML = '';
+    $k('results').innerHTML = emptyNote;
+    setStatusPill($k('status'), 'ready');
   }
   if (!hasPlotly) plotDiv.innerHTML = '<div class="plot-fallback">Plotly.js could not be loaded (are you offline?).</div>';
   renderSettings();
@@ -2264,12 +2698,20 @@ const svmCmpApp = (() => {
     onTheme() { chart.retheme(); plotDirty = true; },
     frame() { renderPlot(); chart.draw(); },
   };
-})();
+}
+
+const svmCmpApp = makeSvmCmpApp({ key: 'svmcmp', b: { k: 'pso', name: 'PSO', file: 'pso', Swarm: SvmParticleSwarm, app: svmpApp,
+  color: '#fb7185', fill: 'rgba(251,113,133,.10)', symbol: 'diamond',
+  desc: p => `w = ${p.w}, c₁ = ${p.c1}, c₂ = ${p.c2}${p.damp ? ' (w × 0.97 per iteration, floor 0.4)' : ''}` } });
+
+const svmSsoCmpApp = makeSvmCmpApp({ key: 'svmsso', b: { k: 'sso', name: 'Social Spider', file: 'social-spider', Swarm: SvmSocialSpider, app: svmsApp,
+  color: '#f59e0b', fill: 'rgba(245,158,11,.10)', symbol: 'square',
+  desc: p => `PF = ${p.pf}, random step δ = ${p.delta}${p.damp ? ' (δ × 0.97 per iteration)' : ''}, mating radius 3 decades, offspring counted in the budget` } });
 
 /* =========================================================================
    9. APP SHELL: tabs, keyboard shortcuts, main animation loop
    ========================================================================= */
-const apps = { ff: ffApp, pso: psoApp, cmp: cmpApp, svm: svmApp, svmp: svmpApp, svmcmp: svmCmpApp };
+const apps = { ff: ffApp, pso: psoApp, cmp: cmpApp, svm: svmApp, svmp: svmpApp, svmcmp: svmCmpApp, svms: svmsApp, svmsso: svmSsoCmpApp, svm3d: svmDuoApp };
 let activeTab = 'ff';
 
 function switchTab(key) {

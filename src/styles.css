@@ -29,6 +29,7 @@
   --sw-best: #22d3ee;
   --sw-ff: linear-gradient(90deg, #84cc16, #d9f99d, #fde047, #ffffff);
   --sw-pso: linear-gradient(90deg, #e11d48, #fb7185, #fecdd3, #ffffff);
+  --sw-sso: linear-gradient(90deg, #d97706, #f59e0b, #fde68a, #ffffff);
   --sw-gbest: #fb7185;
   --sw-pink: #f472b6;
   --sw-surface: linear-gradient(90deg, #0c1a3d, #3730a3, #7c3aed, #c026d3);
@@ -36,6 +37,7 @@
   --ff: #a3e635;
   --pso: #fb7185;
   --svm: #38bdf8;
+  --sso: #f59e0b;
   --best: #22d3ee;
   --ok: #86efac;
   --bad: #fca5a5;
@@ -59,6 +61,9 @@
 [data-accent="cmp"] { --accent: var(--text); --accent-ink: var(--bg);  --accent-soft: var(--hover); }
 [data-accent="svmp"] { --accent: var(--pso); --accent-ink: var(--ink-on-accent, #2a0610); --accent-soft: rgba(251, 113, 133, .12); }
 [data-accent="svmcmp"] { --accent: var(--text); --accent-ink: var(--bg);  --accent-soft: var(--hover); }
+[data-accent="svms"] { --accent: var(--sso); --accent-ink: var(--ink-on-accent, #2a1703); --accent-soft: rgba(245, 158, 11, .12); }
+[data-accent="svmsso"] { --accent: var(--text); --accent-ink: var(--bg);  --accent-soft: var(--hover); }
+[data-accent="svm3d"] { --accent: var(--text); --accent-ink: var(--bg);  --accent-soft: var(--hover); }
 
 :root { color-scheme: dark; }
 
@@ -84,6 +89,7 @@
   --ff: #4d7c0f;
   --pso: #e11d48;
   --svm: #0369a1;
+  --sso: #b45309;
   --best: #0e7490;
   --ok: #15803d;
   --bad: #b91c1c;
@@ -98,12 +104,13 @@
   --sw-best: #0891b2;
   --sw-ff: linear-gradient(90deg, #a3e635, #65a30d, #3f6212, #1a2e05);
   --sw-pso: linear-gradient(90deg, #fecdd3, #fb7185, #e11d48, #881337);
+  --sw-sso: linear-gradient(90deg, #fde68a, #f59e0b, #b45309, #78350f);
   --sw-gbest: #e11d48;
   --sw-pink: #db2777;
   --sw-surface: linear-gradient(90deg, #f8fafc, #cbd5e1, #94a3b8, #64748b);
 }
 /* The engine colours the SVM "gap" green inline once it is within 0.2 %; darken that green on white. */
-[data-theme="light"] #svm-s-gap[style*="rgb(134"], [data-theme="light"] #svmp-s-gap[style*="rgb(134"] { color: var(--ok) !important; }
+[data-theme="light"] #svm-s-gap[style*="rgb(134"], [data-theme="light"] #svmp-s-gap[style*="rgb(134"], [data-theme="light"] #svms-s-gap[style*="rgb(134"] { color: var(--ok) !important; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -161,6 +168,9 @@ b, strong { font-weight: 600; }
 .tab[data-tab="cmp"] .dot { background: linear-gradient(90deg, var(--ff) 50%, var(--pso) 50%); }
 .tab[data-tab="svmp"] .dot { background: linear-gradient(90deg, var(--svm) 50%, var(--pso) 50%); }
 .tab[data-tab="svmcmp"] .dot { background: conic-gradient(var(--svm) 0 33%, var(--ff) 0 66%, var(--pso) 0); }
+.tab[data-tab="svms"] .dot { background: linear-gradient(90deg, var(--svm) 50%, var(--sso) 50%); }
+.tab[data-tab="svmsso"] .dot { background: conic-gradient(var(--svm) 0 33%, var(--ff) 0 66%, var(--sso) 0); }
+.tab[data-tab="svm3d"] .dot { background: linear-gradient(90deg, var(--duo-ff) 50%, var(--sso) 50%); }
 .tab.active { background: var(--raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 .tab.active .dot { opacity: 1; }
 .tab:active { transform: scale(.98); }
@@ -226,7 +236,7 @@ main { padding: 28px 32px 64px; max-width: 1680px; width: 100%; min-width: 0; }
   background: var(--viz); border: 1px solid var(--line);
 }
 .viz-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-#ff-plot, #pso-plot, #svm-plot, #svmp-plot, #svmcmp-plot { position: absolute; inset: 0; }
+#ff-plot, #pso-plot, #svm-plot, #svmp-plot, #svmcmp-plot, #svms-plot, #svmsso-plot, #svm3d-plot { position: absolute; inset: 0; }
 .plot-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 24px; text-align: center; }
 
 .hud {
@@ -441,8 +451,8 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .hp-table td:nth-child(3) { color: var(--grid-pick); }
 .cmp-headline { font-size: 14px; line-height: 1.6; color: var(--muted); }
 .cmp-headline b { font-family: var(--mono); font-size: 20px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
-.cmp-headline b#svm-c-evals, .cmp-headline b#svmp-c-evals { color: var(--accent); }
-.cmp-headline b#svm-c-grid, .cmp-headline b#svmp-c-grid { color: var(--grid-pick); }
+.cmp-headline b#svm-c-evals, .cmp-headline b#svmp-c-evals, .cmp-headline b#svms-c-evals { color: var(--accent); }
+.cmp-headline b#svm-c-grid, .cmp-headline b#svmp-c-grid, .cmp-headline b#svms-c-grid { color: var(--grid-pick); }
 .cmp-formula { font-size: 12px; color: var(--faint); }
 .cmp-bars { margin: 14px 0 12px; display: grid; gap: 8px; }
 .cmp-row { display: grid; grid-template-columns: 52px 1fr 52px; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
@@ -464,16 +474,18 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .cmp-table thead th { font-size: 12px; font-weight: 500; color: var(--muted); }
 .cmp-table thead th.ff { color: var(--ff); }
 .cmp-table thead th.pso { color: var(--pso); }
+.cmp-table thead th.sso { color: var(--sso); }
 .cmp-table tbody th { text-align: left; color: var(--text); font-weight: 500; padding-left: 0; }
 .cmp-table tbody th small { display: block; color: var(--faint); font-weight: 400; font-size: 12px; }
 .cmp-table tr.sec th { padding-top: 20px; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 0; }
 .cmp-table td.win { font-weight: 600; }
 .cmp-table td.win.ff { color: var(--ff); }
 .cmp-table td.win.pso { color: var(--pso); }
+.cmp-table td.win.sso { color: var(--sso); }
 .cmp-table td.tag { text-align: center; font-family: var(--font); font-size: 12px; color: var(--faint); }
 #cmp-results { overflow-x: auto; }
 .verdict { font-size: 15px; line-height: 1.55; padding: 14px 16px; border-radius: var(--r); background: var(--bg); border: 1px solid var(--line-2); margin-bottom: 14px; }
-.verdict b.ff { color: var(--ff); } .verdict b.pso { color: var(--pso); }
+.verdict b.ff { color: var(--ff); } .verdict b.pso { color: var(--pso); } .verdict b.sso { color: var(--sso); }
 .verdict .vl { display: block; }
 .verdict .vl + .vl { margin-top: 6px; }
 .verdict .vk { display: inline-block; min-width: 76px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
@@ -482,7 +494,7 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .progress > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ff), var(--pso)); transition: width 150ms linear; }
 .setting-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
 .setting-grid .h { font-weight: 600; }
-.setting-grid .h.ff { color: var(--ff); } .setting-grid .h.pso { color: var(--pso); }
+.setting-grid .h.ff { color: var(--ff); } .setting-grid .h.pso { color: var(--pso); } .setting-grid .h.sso { color: var(--sso); }
 .empty-note { color: var(--faint); font-size: 13.5px; padding: 28px 4px; text-align: center; }
 
 /* ---------- Explainers ---------- */
@@ -593,3 +605,19 @@ details.how p { margin: 10px 0; }
   /* Plotly measures hover labels mid-transition; keep its own SVG transition-free (as in the original). */
   .js-plotly-plot, .js-plotly-plot * { transition-duration: 0s !important; }
 }
+
+/* SVM 3-D: Firefly + Social Spider on one surface */
+:root { --duo-ff: #38bdf8; }
+[data-theme="light"] { --duo-ff: #0284c7; }
+.duo-mark { font-weight: 700; margin-right: 6px; }
+.duo-mark.ff, .duo-ff { color: var(--duo-ff); }
+.duo-mark.sso, .duo-sso { color: var(--sso); }
+.duo-lead { margin: 2px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--hover); font-size: 13px; line-height: 1.4; }
+.duo-lead.ff b { color: var(--duo-ff); }
+.duo-lead.sso b { color: var(--sso); }
+.duo-table td { font-variant-numeric: tabular-nums; }
+.cmp-fill.duo-bar-ff { background: var(--duo-ff); }
+.cmp-fill.duo-bar-sso { background: var(--sso); }
+.emoji-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+.emoji-layer span { position: absolute; left: 0; top: 0; font-size: 17px; line-height: 1; will-change: transform;
+  font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif; filter: drop-shadow(0 1px 1px rgba(0,0,0,.45)); }

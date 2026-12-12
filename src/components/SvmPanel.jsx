@@ -2,14 +2,17 @@ import { memo } from 'react';
 import { Chip, DownloadButton, Explainer, ModeSwitch, SectionHead, Stat, StatusPill, Swatch } from './ui.jsx';
 
 /* SVM hyperparameter tuning on a precomputed CV surface, with the Firefly Algorithm (k = 'svm', engine svmApp)
-   or Particle Swarm Optimization (k = 'svmp', engine svmpApp). */
+   Particle Swarm Optimization (k = 'svmp', engine svmpApp) or Social Spider Optimization (k = 'svms', engine svmsApp). */
 const TEXT = {
-  svm: { Agent: 'Firefly', agents: 'fireflies', sw: 'var(--sw-ff)', ctl: <>Effective <span className="sym-inline">α</span></>,
+  svm: { Name: 'Firefly', Agent: 'Firefly', agents: 'fireflies', sw: 'var(--sw-ff)', ctl: <>Effective <span className="sym-inline">α</span></>,
     linksChip: 'Attraction links', linksTip: 'Faint lines from each firefly to the brighter (lower-error) fireflies it moved toward this iteration.',
     damp: 'Damp α (×0.97)', dampTip: 'Multiply α by 0.97 after every iteration: explore early, fine-tune later.' },
-  svmp: { Agent: 'Particle', agents: 'particles', sw: 'var(--sw-pso)', ctl: <>Effective <span className="sym-inline">w</span></>,
+  svmp: { Name: 'PSO', Agent: 'Particle', agents: 'particles', sw: 'var(--sw-pso)', ctl: <>Effective <span className="sym-inline">w</span></>,
     linksChip: 'Velocity vectors', linksTip: 'Lines from each particle to where its current velocity will carry it.',
     damp: 'Damp w (×0.97, floor 0.4)', dampTip: 'Multiply the inertia w by 0.97 after every iteration, down to 0.4: wide exploration early, fine-tuning later.' },
+  svms: { Name: 'Social Spider', Agent: 'Spider', agents: 'spiders', sw: 'var(--sw-sso)', ctl: <>Effective <span className="sym-inline">δ</span></>,
+    linksChip: 'Vibration links', linksTip: 'Lines from each spider to the spiders whose web vibrations moved it this iteration (nearest better spider, best spider, or nearest female).',
+    damp: 'Damp δ (×0.97)', dampTip: 'Multiply the random step δ by 0.97 after every iteration: explore early, fine-tune later.' },
 };
 
 function SvmPanel({ k = 'svm' }) {
@@ -80,7 +83,7 @@ function SvmPanel({ k = 'svm' }) {
         <div className="card">
           <SectionHead title="Best hyperparameters" />
           <table className="hp-table">
-            <thead><tr><th /><th>{k === 'svm' ? 'Firefly' : 'PSO'} (best so far)</th><th>Grid search</th></tr></thead>
+            <thead><tr><th /><th>{t.Name} (best so far)</th><th>Grid search</th></tr></thead>
             <tbody>
               <tr><th>C</th><td id={`${k}-h-c`}>—</td><td id={`${k}-g-c`}>—</td></tr>
               <tr><th>γ (SVM)</th><td id={`${k}-h-g`}>—</td><td id={`${k}-g-g`}>—</td></tr>
@@ -94,9 +97,9 @@ function SvmPanel({ k = 'svm' }) {
 
         <div className="card cmp-card">
           <SectionHead title="Cost comparison" />
-          <div className="cmp-headline">{k === 'svm' ? 'Firefly' : 'PSO'} used <b id={`${k}-c-evals`}>0</b> evaluations <span className="cmp-formula" id={`${k}-c-formula`} /> vs Grid Search used <b id={`${k}-c-grid`}>3600</b></div>
+          <div className="cmp-headline">{t.Name} used <b id={`${k}-c-evals`}>0</b> evaluations <span className="cmp-formula" id={`${k}-c-formula`} /> vs Grid Search used <b id={`${k}-c-grid`}>3600</b></div>
           <div className="cmp-bars">
-            <div className="cmp-row"><span>{k === 'svm' ? 'Firefly' : 'PSO'}</span><div className="cmp-track"><div className="cmp-fill ff" id={`${k}-c-bar-ff`} /></div><span id={`${k}-c-pct`}>0 %</span></div>
+            <div className="cmp-row"><span>{t.Name}</span><div className="cmp-track"><div className="cmp-fill ff" id={`${k}-c-bar-ff`} /></div><span id={`${k}-c-pct`}>0 %</span></div>
             <div className="cmp-row"><span>Grid</span><div className="cmp-track"><div className="cmp-fill grid" style={{ width: '100%' }} /></div><span>100 %</span></div>
           </div>
           <div className="cmp-reach" id={`${k}-c-reach`}>Not yet within 0.2 % of the grid-search optimum.</div>
@@ -111,7 +114,27 @@ function SvmPanel({ k = 'svm' }) {
           </div>
         </div>
 
-{k === 'svm' ? (
+{k === 'svms' ? (
+        <Explainer title="How it works">
+          <p className="lead">Each spider is a pair of SVM hyperparameters (x, y) = (log₁₀ C, log₁₀ γ) living on a shared web. Its weight is its fitness: w = 1 for the spider with the lowest CV error, 0 for the highest.</p>
+          <div className="formula">
+            Vib<sub>ij</sub> = w<sub>j</sub> · e<sup>−d<sub>ij</sub><sup>2</sup></sup>
+            <span className="note">The vibration spider i feels from spider j: strong when j is fit and close. d is measured as a fraction of each axis range.</span>
+          </div>
+          <p><b>Females</b> (65–90 % of the colony) feel the nearest better spider c and the best spider b. With probability PF they move toward them, otherwise away:</p>
+          <div className="formula">
+            x ← x ± [α·Vib<sub>c</sub>(x<sub>c</sub> − x) + β·Vib<sub>b</sub>(x<sub>b</sub> − x)] + δ·rand·(rand − ½)
+            <span className="note">α, β and rand are uniform random numbers in [0, 1], drawn for every move.</span>
+          </div>
+          <p><b>Males.</b> Dominant males (weight above the male median) move toward the nearest female, plus a random step; the others move toward the weighted mean of all males.</p>
+          <p><b>Mating.</b> Each dominant male mates with the females within 3 decades of him. The child takes each coordinate from a parent picked with probability proportional to weight, and replaces the worst spider if it is better. Every child costs one CV evaluation.</p>
+          <dl className="params-dl">
+            <dt>PF</dt><dd>Attraction probability for females; 1 − PF of the moves are repulsions.</dd>
+            <dt>δ</dt><dd>Random-step scale in decades. Damping it gives wide search early and fine-tuning late.</dd>
+            <dt>n</dt><dd>Colony size. Each iteration costs n CV evaluations plus one per offspring.</dd>
+          </dl>
+        </Explainer>
+) : k === 'svm' ? (
         <Explainer title="How it works">
           <p className="lead">Each firefly is a pair of SVM hyperparameters (x, y) = (log₁₀ C, log₁₀ γ). Its brightness is the inverse of the cross-validation error: lower error means brighter.</p>
           <div className="formula">
