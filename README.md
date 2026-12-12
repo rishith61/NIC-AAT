@@ -12,26 +12,6 @@ On Windows you can also double-click `run.bat`: it installs dependencies if need
 
 ## Screenshots
 
-### Firefly Algorithm
-
-Dimmer fireflies fly toward brighter ones on a 3D view of the test function, with live stats,
-a convergence chart and adjustable parameters.
-
-![Firefly Algorithm](docs/screenshots/firefly.png)
-
-### Particle Swarm Optimization
-
-Particles keep part of their momentum and are pulled toward their own best point and the swarm's best point.
-
-![Particle Swarm Optimization](docs/screenshots/pso.png)
-
-### Firefly vs PSO Benchmark
-
-Both algorithms run many times on the same function with the same evaluation budget. A Wilcoxon
-rank-sum test then says whether the difference is significant.
-
-![Firefly vs PSO benchmark](docs/screenshots/benchmark.png)
-
 ### SVM Hyperparameter Tuning with Firefly
 
 Fireflies search C and γ of an RBF support vector machine on a precomputed 5-fold cross-validation
@@ -55,12 +35,10 @@ Paired runs from shared starting points, with Wilcoxon signed-rank tests for bot
 
 Every view has a light and a dark theme. Switch between them from the button at the bottom of the side rail.
 
-![Dark mode](docs/screenshots/dark-mode.png)
-
 ## Structure
 
 - `src/App.jsx` — shell: side rail, algorithm switching, page headers.
-- `src/components/*Panel.jsx` — markup for each algorithm (Firefly/PSO, benchmark, SVM).
+- `src/components/*Panel.jsx` — markup for each SVM view.
   `SvmPanel.jsx` serves both SVM tabs (`k="svm"` Firefly, `k="svmp"` PSO); `SvmComparePanel.jsx` is the
   SVM Firefly-vs-PSO benchmark (paired runs on the CV surface, Wilcoxon signed-rank tests).
 - `src/engine/lab.js` — the original simulation code, unchanged apart from the lines marked `[react]`.
